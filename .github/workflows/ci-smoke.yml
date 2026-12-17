@@ -1,6 +1,7 @@
 name: CI (smoke)
 
-on: [push, pull_request]
+#Manual only until the build step is fixed: conda mambabuild is not found by the conda in the base environment
+on: [workflow_dispatch]
 
 jobs:
   smoke:

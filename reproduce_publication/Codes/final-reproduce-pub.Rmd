@@ -55,7 +55,8 @@ class_file <- read.csv("Publication_Data/classified_metabolites.csv")
 #Try pre-filtering out Inorganics as well since they dominate the total flux by fraction
 class_file <- class_file%>%distinct(Metabolite,.keep_all=TRUE)%>%filter(!Higher.Level.Classification%in%c("Other","Inorganic"))
 
-load(file="Publication_Data/new-growth50-test-data_all-cats.Rdata")
+#The corrected-* files carry the corrected genome labels
+load(file="Publication_Data/corrected-growth50-test-data_all-cats.Rdata")
 
 #Fix some string display issues with metabolite class names
 remove_classes <- unique(all_dat$X)[-12]; metab_classes <- unique(all_dat$metab_class)[-c(7,8,12)]
@@ -94,7 +95,7 @@ adjusted_dat <- adjusted_dat%>%
   filter(!is.na(orig_flux))
 
 #We are now filtering out the archaeal genomes from the dataset and will do that by loading a pre-determined list of the high quality bacterial genomes and filtering the data frame
-load("Publication_Data/hq-bacterial-genomes.RData")
+load("Publication_Data/corrected-hq-bacterial-genomes.RData")
 adjusted_dat <- adjusted_dat%>%
   filter(genome%in%bacterial.hq.genomes)
 
@@ -110,9 +111,9 @@ growth_correction <- adjusted_dat%>%
 adjusted_dat$correction <- growth_correction$correction[match(paste(adjusted_dat$X,adjusted_dat$model,adjusted_dat$genome),paste(growth_correction$X,growth_correction$model,growth_correction$genome))]
 
 #We want to explicitly exclude cyanobacteria from the analysis now
-#We also did an analysis of sensitivity variance and removed the 100 most variable genomes, load in that dataset. This dataset also excludes cyanos
-load("Publication_Data/low-var-genomes.RData")
-load("Publication_Data/hq-cyano-genomes.RData")
+#We also did an analysis of sensitivity variance and removed the most variable genomes (cumulative variance of 0.1 or more), load in that dataset. This dataset also excludes cyanos
+load("Publication_Data/corrected-low-var-genomes.RData")
+load("Publication_Data/corrected-hq-cyano-genomes.RData")
 adjusted_dat <- adjusted_dat%>%
   filter(!genome %in% cyano_genomes,
          genome %in% low_var_genomes)
@@ -157,10 +158,7 @@ cluster_colors <- c("#4e7b94","#547e48","#a6a541","#bed196","#243a56","#cd5b34",
 
 phylo_colors <- c("#b8617c","#63b750","#895bc9","#b2b53b","#c84ca3","#3d854f","#d74164","#54bf9f","#cf5230","#54acd8","#d48e36","#5f7ac7","#6e772c","#bf83c9","#bca262")
 
-legend_data <- data.frame(
-  label = factor(c("slow - intermediate", "intermediate", "intermediate - fast", "intermediate", "slow", "fast", "intermediate", "slow - intermediate"), levels = c("slow", "slow - intermediate", "intermediate", "intermediate - fast", "fast")),
-  color = c("lightblue","#00BA38","yellowgreen","#00BA38","#619CFF","#F8766D","#00BA38","lightblue")
-)
+#legend_data (the growth group of each cluster) is now worked out from the data in the "SOM analysis" chunk
 
 ```
 
@@ -189,7 +187,8 @@ set.seed(123)
 #   as.matrix()
 
 #Generate the SOM map, change pre.gen to 0 if you want a new map and keep at 1 if you want pre-loaded maps
-pre.gen=0
+#A newly trained map will number its clusters differently from the publication
+pre.gen=1
 
 if (pre.gen == 0){
   som.grid <- somgrid(xdim=gridsize,ydim=gridsize,topo="hexagonal",toroidal=TRUE)
@@ -200,7 +199,10 @@ if (pre.gen == 0){
   som.dist <- som.output[[3]]
   ids <- som.model$unit.classif
 } else {
-  load("Publication_Data/final-kohonen-som.RData")
+  load("Publication_Data/corrected-kohonen-som.RData")
+  
+  #Clusters are matched to genomes by row position, so stop if the saved map was made from different data
+  stopifnot(identical(rownames(som.model$data[[1]]), rownames(metabolite_matrix)))
   
   carve.som <- som.model$codes[[1]]
   som.dist <- as.matrix(dist(carve.som))
@@ -217,7 +219,7 @@ if (pre.gen == 0){
   
   clusters <- som.cluster.k
 } else {
-  load("Publication_Data/final-som-clusters.RData")
+  load("Publication_Data/corrected-som-clusters.RData")
   
   k <- num_clusters
   clusters <- som.cluster.k
@@ -475,6 +477,43 @@ for (i in 1:length(genome_IDs)){
 }
 cluster_df <- as_tibble(genome_IDs)%>%mutate(.,clusters=majority_clust)
 
+#Assign each cluster to a growth group using the pairwise Wilcoxon tests on dCUB. Clusters with the same significance letters form one group, and groups are ordered from slowest to fastest by mean dCUB
+growth_names <- list("2"=c("slow","fast"),
+                     "3"=c("slow","intermediate","fast"),
+                     "4"=c("slow","slow - intermediate","intermediate","fast"),
+                     "5"=c("slow","slow - intermediate","intermediate","intermediate - fast","fast"))
+growth_palette <- c("slow"="#619CFF","slow - intermediate"="lightblue","intermediate"="#00BA38","intermediate - fast"="yellowgreen","fast"="#F8766D")
+
+assign.growth.groups <- function(cluster_df, growth_dat){
+  data <- data.frame(clusters=cluster_df$clusters, dCUB=growth_dat$dCUB[match(cluster_df$value, growth_dat$Genome)])%>%
+    filter(!is.na(dCUB))
+  signif_letters <- kruskal_test(data, c("dCUB","clusters"))[[3]]
+  
+  group_letters <- data%>%
+    mutate(letters=signif_letters$Letters[match(clusters, signif_letters$treatment)])%>%
+    group_by(letters)%>%
+    summarise(mean_dCUB=mean(dCUB))%>%
+    arrange(desc(mean_dCUB))%>%
+    pull(letters)
+  group_names <- growth_names[[as.character(length(group_letters))]]
+  if (is.null(group_names)) group_names <- group_letters
+  group_colors <- if (all(group_names %in% names(growth_palette))) growth_palette[group_names] else setNames(hcl.colors(length(group_names), "Spectral", rev=TRUE), group_names)
+  
+  data%>%
+    group_by(clusters)%>%
+    summarise(n_dCUB=n(), mean_dCUB=mean(dCUB))%>%
+    mutate(letters=signif_letters$Letters[match(clusters, signif_letters$treatment)],
+           category=factor(group_names[match(letters, group_letters)], levels=group_names),
+           color=unname(group_colors[as.character(category)]),
+           label=paste0(clusters, ": ", category))
+}
+
+growth_dat <- read.csv("Publication_Data/aw_predictions_fixed.csv")
+growth_groups <- assign.growth.groups(cluster_df, growth_dat)
+growth_colors <- setNames(growth_groups$color, growth_groups$category)[levels(growth_groups$category)]
+legend_data <- data.frame(label = growth_groups$category, color = growth_groups$color)
+print(growth_groups)
+
 #We want to repeat this process for the majority SOM grid point which is more specific than SOM cluster
 majority_gridpoint <- c()
 set.seed(123)
@@ -691,7 +730,7 @@ split_ref_phylo <- ref_phylo%>%mutate(classification=gsub("[a-z]__","",classific
 
 split_phylo$group <- groups$type[match(split_phylo$order,groups$order)]
 
-quality_data <- read.csv("Publication_Data/rxn_info.csv")
+quality_data <- read.csv("Publication_Data/corrected-rxn_info.csv")
 
 som_data <- cbind(genome_IDs,majority_clust)%>%as.data.frame()
 colnames(som_data) <- c("value","clusters")
@@ -986,13 +1025,7 @@ sub_df <- new_df%>%filter(!metabolite_class%in%c("Alcohol","Amines/Amides","Keto
   .default=metabolite_class
 ))
 
-sub_df <- sub_df%>%mutate(Group=case_when(
-  clusters%in%c(1,8) ~ "slow - intermediate", 
-  clusters == 5 ~"slow", 
-  clusters == 6 ~ "fast", 
-  clusters%in%c(2, 4, 7) ~ "intermediate", 
-  clusters==3 ~ "intermediate - fast"))
-sub_df$Group <- as_factor(sub_df$Group)
+sub_df <- sub_df%>%mutate(Group=growth_groups$category[match(clusters,growth_groups$clusters)])
 
 flux_bubble_plot <- ggplot() +
   geom_point(data=sub_df,aes(x=clusters,y=metabolite_class,color=Group),size=0.001)+
@@ -1001,13 +1034,13 @@ flux_bubble_plot <- ggplot() +
   scale_fill_viridis_c(option="plasma")+
   scale_radius(range = c(5,25),limits = c(min(sub_df$means),1),breaks=c(min(sub_df$means),0.5,1),labels=c("0","0.5","1"),guide="legend") +
   labs(x = "Cluster", fill = "Growth Sensitivity", size = "Relative Sensitivity") +
-  scale_color_manual(values=c("lightblue","#00BA38","yellowgreen","#619CFF","#F8766D"))+
+  scale_color_manual(values=growth_colors)+
   scale_y_discrete(limits=rev)+
   theme(panel.background = element_blank(),
         panel.border = element_rect(fill = NA, color = "black"),
         axis.title.y = element_blank(),
         axis.text = element_text(size = 20),
-        axis.text.x = element_text(face="bold",size=20,color=c("lightblue","#00BA38","yellowgreen","#00BA38","#619CFF","#F8766D","#00BA38","lightblue")),
+        axis.text.x = element_text(face="bold",size=20,color=growth_groups$color),
         axis.title.x = element_text(size = 20),
         legend.text = element_text(size  =20),
         legend.title = element_text(size  =20),
@@ -1153,8 +1186,8 @@ phylo_abund_plot <- ggplot() +
   custom_theme+
   scale_y_continuous(breaks=c(0,0.2,0.4,0.6,0.8),labels=c("0","0.2","0.4","0.6","0.8"))+
   geom_point(data = legend_data, aes(x = 1, y = 1, color = label), size=0)+
-  scale_color_manual(name = "Group", values = setNames(legend_data$color, legend_data$label))+
-  theme(legend.position="bottom",axis.text.x=element_text(size=20,face="bold",color=c("lightblue","#00BA38","yellowgreen","#00BA38","#619CFF","#F8766D","#00BA38","lightblue")),legend.text=element_text(size=20),axis.title.x=element_text(size=20),axis.title.y=element_text(size=20),axis.text.y=element_text(size=20),legend.title=element_text(size=20, hjust=0.5))+
+  scale_color_manual(name = "Group", values = growth_colors)+
+  theme(legend.position="bottom",axis.text.x=element_text(size=20,face="bold",color=growth_groups$color),legend.text=element_text(size=20),axis.title.x=element_text(size=20),axis.title.y=element_text(size=20),axis.text.y=element_text(size=20),legend.title=element_text(size=20, hjust=0.5))+
   guides(color=guide_legend(title.position="top", ncol=1, order=1, override.aes=list(size=5)),
          fill=guide_legend(title.position="top", order=2))
 
@@ -1269,7 +1302,7 @@ asinh_trans = function(){
 
 }
 
-growth_dat <- read.csv("Publication_Data/growth_violin_data.csv")
+growth_dat <- read.csv("Publication_Data/aw_predictions_fixed.csv")
 
 #Plot the growth rate distributions for each cluster (ideally add in statistical sig as well)
 growth_df <- cluster_df
@@ -1280,11 +1313,12 @@ growth_df$clusters <- as.factor(growth_df$clusters)
 
 #Replicate PCA plot with the points colored by dCUB rather than by cluster
 num_models <- length(unique(all.grow_df$model))
-points <- points%>%mutate(dCUB=rep(growth_df$dCUB,each=num_models))
+#Match by genome
+points <- points%>%mutate(dCUB=growth_dat$dCUB[match(rownames(metabolite_matrix),growth_dat$Genome)])
 
 growth_pca_plot <- autoplot(data_pca,data=arrange(points,desc(dCUB)),size=4,colour="dCUB",loadings=TRUE,loadings.label=TRUE,loadings.label.size=6,loadings.color="darkred",loadings.label.color="black",loadings.label.repel=TRUE)+
   labs(color="dCUB value")+
-  scale_fill_viridis_c(option="plasma", direction=-1, aesthetics=c("colour","fill"), alpha=0.6, limits=c(min(points$dCUB),-0.08), na.value = "gray60", breaks=c(-0.08,-0.30,-0.60,-0.90),labels=c("-0.08","-0.30","-0.60","-0.90"))+
+  scale_fill_viridis_c(option="plasma", direction=-1, aesthetics=c("colour","fill"), alpha=0.6, limits=c(min(points$dCUB,na.rm=TRUE),-0.08), na.value = "gray60", breaks=c(-0.08,-0.30,-0.60,-0.90),labels=c("-0.08","-0.30","-0.60","-0.90"))+
   theme_bw()+
   custom_theme+
   guides(fill=guide_legend(override.aes=list(size=4.5)))
@@ -1307,6 +1341,13 @@ perc.growth.df <- data_frame(avg_dCUB=perc.growth.mat)
 
 #Also create a dataframe of the dCUB percentages for the 8 real clusters
 clust.perc.df <- growth_df%>%group_by(clusters)%>%summarise(perc_high=sum(dCUB<(-0.08))/n())
+
+#List the clusters that fall outside 2 standard deviations of the bootstrap distribution, for the figure caption
+boot_call <- function(side){
+  z <- (clust.perc.df$perc_high-mean(perc.growth.df$avg_dCUB))/sd(perc.growth.df$avg_dCUB)
+  hits <- clust.perc.df$clusters[if (side=="below") z < -2 else z > 2]
+  if (length(hits)==0) "none" else paste(hits, collapse=", ")
+}
 
 boot.growth.plot <- ggplot(data = perc.growth.df, aes(x = avg_dCUB))+
   geom_histogram(aes(y = after_stat(density)), binwidth=0.01, fill = "grey75", color = "black")+
@@ -1349,26 +1390,15 @@ avg_df <- group.metab.df%>%group_by(clusters)%>%summarise(flux_mean=mean(means))
 avg_df <- avg_df%>%mutate(.,growth_mean=growth_df%>%group_by(clusters)%>%summarise(mean=mean(dCUB))%>%select(mean)%>%as.matrix()%>%as.numeric())
 avg_df <- avg_df%>%mutate(tukey_groups=as.factor(numeric.labels))
 
-growth_df <- growth_df%>%
-  mutate(plot_group = case_when(
-    group == 3 ~ "c: intermediate - fast",
-    group == 2 ~ "bc: intermediate",
-    group == 1 ~ "ab: slow - intermediate",
-    group == 4 ~ "a: slow",
-    group == 5 ~ "d: fast"
-  ))
-growth_df$plot_group <- factor(growth_df$plot_group, 
-                               levels = c("a: slow",
-                                          "ab: slow - intermediate",
-                                          "bc: intermediate",
-                                          "c: intermediate - fast",
-                                          "d: fast"))
+#Label each statistical group with its growth category
+plot_groups <- growth_groups%>%distinct(letters, category, color)%>%arrange(category)%>%mutate(name=paste0(letters, ": ", category))
+growth_df$plot_group <- factor(growth_groups$category[match(growth_df$clusters, growth_groups$clusters)], labels=plot_groups$name)
 
 growth_violin_plot <- ggplot(growth_df,aes(x=as.factor(clusters),y=dCUB,color=plot_group))+
   geom_violin(width=1)+
   stat_summary(fun="mean",geom="crossbar",color="black")+
   labs(x="Clusters")+
-  scale_color_manual(name="Group",values=c("#619CFF","lightblue","#00BA38","yellowgreen","#F8766D"))+
+  scale_color_manual(name="Group",values=setNames(plot_groups$color,plot_groups$name))+
   geom_point()+
   custom_theme+
   theme_bw()+
@@ -1955,7 +1985,8 @@ plot.binary.heatmap <- ggplot()+
 
 ```{r Read Recruitment, echo=FALSE}
 #Note to myself: there are only 3,917 genomes represented here which is the number of bacterial genomes in the dereplicated OMD, no archaea read recruitment, which makes sense
-rpkm_vals <- read.csv("Publication_Data/revised-rpkm-output.csv")
+#Read recruitment to the 1,473 genomes in the SOM, at all 1,209 samples
+rpkm_vals <- read.csv("Publication_Data/corrected-rpkm-output.csv")
 meta <- read.csv("Publication_Data/Estuary_metadata - Celeste_Paper.csv")
 
 #I have discovered an issue in the metdata from Celeste's paper. The longitude values for the Pearl River estuary data is missing a one in the hundreds place (the longitude values are ~113 and reported as ~13). Implementing a manual fix
@@ -2147,7 +2178,7 @@ all.abund.plot3 <- ggplot(filter(plot.som_rpkm,SuperRegion%in%c("Oligotrophic Se
   scale_color_manual(values=c("black"),na.translate=FALSE)+
     geom_bar(position="stack",stat="identity",width=1)+
     coord_cartesian(ylim=c(0,1.01),expand=FALSE)+
-    scale_fill_manual(values=cluster_colors, labels = c("1: slow - intermediate","2: intermediate","3: intermediate - fast","4: intermediate","5: slow","6: fast","7: intermediate","8: slow - intermediate"))+
+    scale_fill_manual(values=cluster_colors, labels = growth_groups$label)+
     theme_bw()+
   labs(x="",fill="Cluster")+
     facet_grid(cols=vars(SuperRegion),scales="free_x")+
@@ -2218,7 +2249,7 @@ tara.abund.plot1 <- ggplot(filter(tara.som_rpkm,SuperRegion%in%c("Estuarine","Co
 tara.abund.plot2 <- ggplot(filter(tara.som_rpkm,!is.na(k3)),aes(x=Sample,y=rel_rpkm,fill=cluster))+
   geom_bar(position="stack",stat="identity",width=1)+
     coord_cartesian(ylim=c(0,1),expand=FALSE)+
-    scale_fill_manual(values=cluster_colors, labels = c("1: slow - intermediate","2: intermediate","3: intermediate - fast","4: intermediate","5: slow","6: fast","7: intermediate","8: slow - intermediate"))+
+    scale_fill_manual(values=cluster_colors, labels = growth_groups$label)+
     theme_bw()+
   labs(x="",fill="Cluster")+
     facet_grid(cols=vars(NMDS_group),scales="free_x")+
@@ -2242,7 +2273,7 @@ tara.mean.rpkm <- tara.som_rpkm%>%
 tara.one.bar.plot <- ggplot(tara.mean.rpkm,aes(x=SuperRegion,y=rel_rpkm,fill=cluster))+
   geom_bar(position="stack",stat="identity",width=1)+
     coord_cartesian(ylim=c(0,1),expand=FALSE)+
-    scale_fill_manual(values=cluster_colors, labels = c("1: slow - intermediate","2: intermediate","3: intermediate - fast","4: intermediate","5: slow","6: fast","7: intermediate","8: slow - intermediate"))+
+    scale_fill_manual(values=cluster_colors, labels = growth_groups$label)+
     theme_bw()+
   labs(x="",fill="Cluster")+
     facet_grid(cols=vars(SuperRegion),scales="free_x")+
@@ -2271,13 +2302,12 @@ for (j in 1:length(unique(region.boot_df$Region))){
 }
 region.boot_df$Region <- factor(region.boot_df$Region,levels=c("Chesapeake Bay","CB","Columbia River","Pearl_river","SFBay","Yaquina Bay","NPAC","Sapelo","SI","GOM","Baltic Sea","Baltic_Pelagic","Black Sea","MED","RED","PON","POS","AON","AOS","ION","IOS","HOT","SOC"))
 
-region.boot_df <- region.boot_df%>%mutate(growth=case_when(cluster==6 ~ "Fast", cluster%in%c(1,8) ~ "Slow - Intermediate",cluster==5 ~ "Slow", cluster %in% c(2,4,7) ~ "Intermediate", cluster == 3 ~ "Intermediate - Fast"))
-region.boot_df$growth <- factor(region.boot_df$growth,levels=c("Slow","Slow - Intermediate","Intermediate","Intermediate - Fast","Fast"))
+region.boot_df <- region.boot_df%>%mutate(growth=growth_groups$category[match(cluster,growth_groups$clusters)])
 
 #Plot the bootstrapped output
 regional.abund.plot <- ggplot(region.boot_df,aes(x=cluster,y=boot_mean,fill=growth))+
     geom_bar(stat="identity")+
-    scale_fill_manual(values=c("#619CFF","lightblue","#00BA38","yellowgreen","#F8766D"))+
+    scale_fill_manual(values=growth_colors)+
     geom_hline(yintercept=0,lty=2)+
     geom_errorbar(aes(x=cluster,ymin=lb_boot,ymax=ub_boot),width=0.2)+
     facet_wrap(~Region)+
@@ -2308,13 +2338,12 @@ for (j in 1:length(unique(boot_df$SuperRegion))){
 boot_df$SuperRegion <- factor(boot_df$SuperRegion,levels=c("Estuarine","Coastal","Oligotrophic Seas","Oligotrophic Open Ocean","Southern Ocean"))
 
 #Add growth-based classifications for plots
-boot_df <- boot_df%>%mutate(growth=case_when(cluster==6 ~ "Fast", cluster%in%c(1,8) ~ "Slow - Intermediate",cluster==5 ~ "Slow", cluster %in% c(2,4,7) ~ "Intermediate", cluster == 3 ~ "Intermediate - Fast"))
-boot_df$growth <- factor(boot_df$growth,levels=c("Slow","Slow - Intermediate","Intermediate","Intermediate - Fast","Fast"))
+boot_df <- boot_df%>%mutate(growth=growth_groups$category[match(cluster,growth_groups$clusters)])
 
 #Plot the bootstrapped output
 super.regional.abund.plot <- ggplot(boot_df,aes(x=cluster,y=boot_mean,fill=growth))+
     geom_bar(stat="identity")+
-    scale_fill_manual(values=c("#619CFF","lightblue","#00BA38","yellowgreen","#F8766D"))+
+    scale_fill_manual(values=growth_colors)+
     geom_hline(yintercept=0,lty=2)+
     geom_errorbar(aes(x=cluster,ymin=lb_boot,ymax=ub_boot),width=0.2)+
     facet_wrap(~SuperRegion)+
@@ -2394,7 +2423,7 @@ per_clust_map_plot <- ggplot() +
 #Read in all necessary data objects
 P16.abund.data <- read_tsv(file="Data/221118-1030_P16N-S_3.84-fold-18S-correction_merged_16S_18S_proportions.QCd.prok-nonphoautototrophic.tsv")
 P16.metadata <- read_csv(file="Data/2.20221118_P16NS_Sample_Metadata_Final.csv")
-blast_data <- read_tsv(file="Data/carvewe-16S-grump-asv-blast.tsv")
+blast_data <- read_tsv(file="Publication_Data/corrected-16S-grump-asv-blast.tsv")
 
 #Filter out the high variance genomes
 blast_data <- blast_data%>%
@@ -2477,34 +2506,20 @@ P16.abund.depth.plot <- ggplot(filter(order.P16.rel.abund, !is.na(Depth)),aes(x=
 ```{r Creating Tables, echo=FALSE}
 #We want to make some tables for the publication associated with this project
 #Table defining metrics for each SOM cluster
-main.text.table=data.frame(cluster=c(1:num_clusters),num_genomes=cluster_df%>%group_by(clusters)%>%summarise(count=n())%>%select(count)%>%as.matrix()%>%as.vector())%>%mutate(designation=c("Slow-Intermediate","Intermediate","Intermediate-Fast","Intermediate","Slow","Fast","Intermediate","Slow-Intermediate"),limiting_substrates=c(
-  c("Carboxylic Acids, Peptides"),
-  c("Amino Acids"),
-  c("Carboxylic Acids"),
-  c("Carohydrates"),
-  c("Amino Acids, Peptides"),
-  c("None"),
-  c("B vitamins"),
-  c("Carboxylic Acids, Amino Acids")
-),top2_taxa=c(
-  c("Marinisomatales, Pelagibacterales"),
-  c("Rhodospirillales, Burkholdeirales"),
-  c("Sphingomonadales, Rhodospirillales"),
-  c("Flavobacteriales, Cytophagales"),
-  c("Opituales, Pelagibacterales"),
-  c("Enterobacterales, Verrucomicrobiales"),
-  c("Cytophagales, Pelagibacterales"),
-  c("Pelagibacterales, Marinisomatales")
-),top2_regions=c(
-  c("Estuarine, Oligotrophic Seas"),
-  c("Estuarine, Coastal"),
-  c("Estuarine, Coastal"),
-  c("Coastal, Oligotrophic Open Ocean"),
-  c("Southern Ocean, Oligotrophic Seas"),
-  c("Estuarine, Coastal"),
-  c("Oligotrophic Seas, Oligotrophic Open Ocean"),
-  c("Oligotrophic Seas, Oligotrophic Open Ocean")
-))
+#Limiting substrates are the classes with a mean growth sensitivity above 0.6, and the top taxa are the most enriched orders
+top2 <- function(data, names_col, value_col){
+  data%>%ungroup()%>%group_by(cluster)%>%slice_max(.data[[value_col]], n=2, with_ties=FALSE)%>%
+    summarise(top=paste(.data[[names_col]], collapse=", "))%>%arrange(as.numeric(as.character(cluster)))%>%pull(top)
+}
+limiting <- all.metab.df%>%group_by(cluster=clusters,metabolite_class)%>%summarise(mean=mean(growth_req))%>%
+  arrange(desc(mean))%>%summarise(top=paste(metabolite_class[mean>0.6], collapse=", "))%>%mutate(top=ifelse(top=="","None",top))
+
+main.text.table <- data.frame(cluster=c(1:num_clusters),
+                              num_genomes=as.vector(table(factor(cluster_df$clusters,levels=1:num_clusters))),
+                              designation=as.character(growth_groups$category),
+                              limiting_substrates=limiting$top,
+                              top2_taxa=top2(mutate(filter(pivot_df,Order!="Other"),cluster=clusters,Order=as.character(Order)),"Order","diff"),
+                              top2_regions=top2(mutate(boot_df,SuperRegion=as.character(SuperRegion)),"SuperRegion","boot_mean"))
 
 #Table defining the SOM cluster assignment, dCUB, etc. of each genome
 all.genome.table <- data.frame(genome=cluster_df$value,cluster=cluster_df$clusters)%>%left_join(.,select(growth_df,c(value,dCUB)),by=join_by(genome==value))%>%left_join(.,select(new_phylo,c(Genome.prokka,order,genus,species)),by=join_by(genome==Genome.prokka))
@@ -2555,7 +2570,7 @@ plot(flux_bubble_plot)
 
 ```
 
-#### Figure 3: Biogeographical relative abundances of 8 SOM clusters. Clustered bar charts of the relative abundances of the 8 SOM clusters as determined by RPKM at each of the 1,203 stations assigned to one of the 23 oceanographic regions. Stations were grouped into our 5 defined oceanographic categories and then arranged based on a hierarchical clustering of the relative abundances at the stations assigned to each of these 5 groups. These relative abundances further establish the validity of our predicted metabolic clusters. In accordance with the literature, fast growing copiotrophs dominate eutrophic environments like estuaries before being succeeded by slower growing specialists in low nutrient open ocean environments. The observed variability within each category also demonstrates the potential for environmental characteristics (e.g., nutrient concentrations) to dictate, at least in part, the local microbial community composition.
+#### Figure 3: Biogeographical relative abundances of 8 SOM clusters. Clustered bar charts of the relative abundances of the 8 SOM clusters as determined by RPKM at each of the `r format(n_distinct(plot.som_rpkm$Sample[!is.na(plot.som_rpkm$SuperRegion)]), big.mark=",")` stations assigned to one of the 23 oceanographic regions. Stations were grouped into our 5 defined oceanographic categories and then arranged based on a hierarchical clustering of the relative abundances at the stations assigned to each of these 5 groups. These relative abundances further establish the validity of our predicted metabolic clusters. In accordance with the literature, fast growing copiotrophs dominate eutrophic environments like estuaries before being succeeded by slower growing specialists in low nutrient open ocean environments. The observed variability within each category also demonstrates the potential for environmental characteristics (e.g., nutrient concentrations) to dictate, at least in part, the local microbial community composition.
 
 ```{r Biogeographical Distributions, echo=FALSE, fig.width=12, fig.height=12}
 
@@ -2565,17 +2580,7 @@ plot(flux_bubble_plot)
 
 ### Supplemental Figures
 
-#### Supplemental Figure S1: Bubble plot of the mean growth sensitivity values for two new sets of 6 SOM clusters, rather than 8, generated on the 1,591 genomes with a consensus of 80% or greater (top) and the 983 genomes above a more stringent threshold of 90% or greater (bottom). A growth sensitivity of 1 indicates high sensitivity to that substrate such that the modeled growth rate was reduced proportionally to the reduction in the substrate’s flux (e.g., 50% substrate reduction corresponded to 50% growth rate reduction). The size of the bubbles in this plot reflect the relative sensitivity of each of the 6 SOM clusters to a given compound class where larger bubbles indicate that cluster was more sensitive to that compound class than others. While the ordering of the clusters as well as the number of clusters of each type changes, we still observe the same overall patterns. We have one fast-growing cluster with no growth sensitivities, multiple clusters with sensitivity to one compound, and multiple with sensitivity to two compounds. The fast growth cluster and intermediate growth single sensitivity clusters from the primary analysis emerged in this higher consensus group of models. The shifts in sensitivities and reduction in number of clusters for the slow-growing clusters is consistent with the fact that the more classically oligotrophic orders generally had model ensembles with lower consensus values. Thus, increasing the consensus threshold is more likely to exclude these genomes from the SOM generation and would be expected to have the largest impact on these clusters.
-
-```{r Alternative parameterizations, echo=FALSE, fig.width=12,fig.height=12}
-
-knitr::include_graphics("Figures/final-figs/K6-flux-bubble-plot.png")
-
-knitr::include_graphics("Figures/final-figs/consensus90-flux-bubble-plot.png")
-
-```
-
-#### Supplemental Figure S2: Distribution of growth sensitivity values by cluster. Density plots of the growth sensitivity values for each model for each of the 11 compound classes grouped by SOM cluster (N=1,050,060).
+#### Supplemental Figure S2: Distribution of growth sensitivity values by cluster. Density plots of the growth sensitivity values for each model for each of the 11 compound classes grouped by SOM cluster (N=`r format(nrow(scaled.piv.df), big.mark=",")`).
 
 ```{r Sensitivity density plot, echo=FALSE, fig.width=12, fig.height=12}
 
@@ -2618,7 +2623,7 @@ phylo_abund_plot
 ```
 
 
-#### Supplemental Figure S6: Codon usage bias (dCUB) by cluster. The dCUB values fall into four statistically distinct groups designated with letters according to the key. Statistical groupings were determined by an ANOVA test of the dCUB distributions using Tukey’s HSD with a 95% confidence interval. Group a is the slow-growing group (Clusters 1, 3, 7 and 8) and statistically distinct from the other clusters. Group c (Cluster 2) is the fast-growing group and is distinct from all other clusters. Groups ab and bc represent our intermediate growers. Specifically, group ab (Clusters 4 and 6) are statistically distinct from fast-growing group c but not from slow-growing group a, whereas group bc (Cluster 5) is statistically distinct from group a but not from group c.
+#### Supplemental Figure S6: Codon usage bias (dCUB) by cluster. Statistical groupings were determined by pairwise Wilcoxon rank sum tests with Bonferroni correction, and are designated with letters according to the key; clusters that share a letter are not significantly different. Clusters are colored by group. From slowest to fastest, the groups are `r paste(sapply(split(growth_groups, growth_groups$category), function(g) paste0(g$category[1], " (", g$letters[1], "; Cluster ", paste(g$clusters, collapse=", "), ")")), collapse="; ")`. dCUB values were available for `r format(nrow(growth_df), big.mark=",")` of the `r format(length(genome_IDs), big.mark=",")` genomes.
 
 ```{r Growth Figures, echo=FALSE, fig.width=12, fig.height=12}
 
@@ -2626,7 +2631,7 @@ growth_violin_plot
 
 ```
 
-#### Supplemental Figure SX:Bootstrap experiment of dCUB growth rates for randomized SOM clusters. Similarly to Supplemental Figure SXX, we performed a bootstrap analysis to compare the proportion of genomes below the critical dCUB threshold of -0.08 for clusters with randomly assigned genomes versus the real SOM clusters predicted by our method. The mean proportion from the bootstrapping analysis is shown in the dashed orange line. The area of the distribution beyond 2 standard deviations from this mean is highlighted in the blue shaded area of the Gaussian curve drawn over this distribution. The mean proportion of genomes below this threshold for our 8 SOM clusters are shown by the various dashed lines colored according to which cluster they represent. We see that our two intermediate growth clusters fall within our randomized distribution, which is unsurprising given that they represent an intermediate growth rate physiology. The 4 slow growing clusters fall more than 2 standard deviations below the bootstrap mean, indicating that those clusters grow more slowly than can be explained by random effects. Conversely, the fast and fast intermediate clusters fall more than 2 standard deviations above the bootstrap mean, confirming that on average they grow faster than we would expect from a random group of genomes.
+#### Supplemental Figure SX:Bootstrap experiment of dCUB growth rates for randomized SOM clusters. Similarly to Supplemental Figure SXX, we performed a bootstrap analysis to compare the proportion of genomes below the critical dCUB threshold of -0.08 for clusters with randomly assigned genomes versus the real SOM clusters predicted by our method. The mean proportion from the bootstrapping analysis is shown in the dashed orange line. The area of the distribution beyond 2 standard deviations from this mean is highlighted in the blue shaded area of the Gaussian curve drawn over this distribution. The mean proportion of genomes below this threshold for our 8 SOM clusters are shown by the various dashed lines colored according to which cluster they represent. Clusters more than 2 standard deviations below the bootstrap mean (slower than expected by chance): `r boot_call("below")`. Clusters more than 2 standard deviations above it (faster than expected by chance): `r boot_call("above")`. The remaining clusters fall within the randomized distribution.
 
 ```{r dCUB bootstrap, echo=FALSE, fig.width=12, fig.height=12}
 
@@ -2642,7 +2647,7 @@ phylo_rel_diff_plot
 
 ```
 
-#### Supplemental Figure S8: Relative abundances of SOM clusters by oceanographic region. Sampling sites were grouped for bootstrapping according to the 23 oceanographic regions given in Table S3. For each region, bar plots of the average relative abundances of each of the 8 SOM clusters are shown. The relative abundances are calculated based on the bootstrap distributions of the raw RPKM values. The clusters are  colored by their growth strategy (fast, fast-intermediate, slow-intermediate, and slow). Error bars represent the standard deviations of the bootstrapped distributions.
+#### Supplemental Figure S8: Relative abundances of SOM clusters by oceanographic region. Sampling sites were grouped for bootstrapping according to the 23 oceanographic regions given in Table S3. For each region, bar plots of the average relative abundances of each of the 8 SOM clusters are shown. The relative abundances are calculated based on the bootstrap distributions of the raw RPKM values. The clusters are colored by their growth group (Supplemental Figure S6), from slowest to fastest: `r paste(levels(growth_groups$category), collapse=", ")`. Error bars represent the standard deviations of the bootstrapped distributions.
 
 ```{r Regional Read Recruitment, echo=FALSE, fig.width=12, fig.height=12}
 
@@ -2650,7 +2655,7 @@ regional.abund.plot
 
 ```
 
-#### Supplemental Figure S9: Relative abundances of SOM clusters by oceanographic category. Sampling sites were grouped for bootstrapping according to the 5 oceanographic categories. Bar plots show the average relative abundances of each of the 8 SOM clusters in each category where the abundance is based on the bootstrap distributions of the raw RPKM values. The clusters are  colored by their growth strategy (fast, fast-intermediate, slow-intermediate, and slow). Error bars represent the standard deviations of the bootstrapped distributions.
+#### Supplemental Figure S9: Relative abundances of SOM clusters by oceanographic category. Sampling sites were grouped for bootstrapping according to the 5 oceanographic categories. Bar plots show the average relative abundances of each of the 8 SOM clusters in each category where the abundance is based on the bootstrap distributions of the raw RPKM values. The clusters are colored by their growth group (Supplemental Figure S6), from slowest to fastest: `r paste(levels(growth_groups$category), collapse=", ")`. Error bars represent the standard deviations of the bootstrapped distributions.
 
 ```{r Regime Read Recruitment, echo=FALSE, fig.width=12, fig.height=12}
 
@@ -2658,7 +2663,7 @@ super.regional.abund.plot
 
 ```
 
-#### Supplemental Figure S11: SOM metrics. (a) The SOM grid is shown where each circle represents a grid point in the map (N=400). Grid points are colored by their assignment to the 8 defined SOM clusters. Grid points to which no genomes were assigned are colored gray to represent the absence of mapped data. It is important to note that the SOM uses a toroidal grid where the edges wrap around such that, for example, all nodes in Cluster 8 are in fact connected. (b) The training progress of the grid is shown for the duration of the map refinement process. (c) The number of models from each genome ensemble that were assigned to each SOM cluster, where a value of 60 denotes instances when all models from the ensemble were assigned to the same SOM cluster and a value of 0 denotes that no models from a specific ensemble were assigned to the cluster. Data is only shown for the 1,591 high consensus ensembles. The bimodal distribution of the data around 0 and 60 illustrates that all models from a given ensemble were almost always assigned to the same SOM cluster.
+#### Supplemental Figure S11: SOM metrics. (a) The SOM grid is shown where each circle represents a grid point in the map (N=400). Grid points are colored by their assignment to the 8 defined SOM clusters. Grid points to which no genomes were assigned are colored gray to represent the absence of mapped data. It is important to note that the SOM uses a toroidal grid where the edges wrap around such that, for example, all nodes in Cluster 8 are in fact connected. (b) The training progress of the grid is shown for the duration of the map refinement process. (c) The number of models from each genome ensemble that were assigned to each SOM cluster, where a value of 60 denotes instances when all models from the ensemble were assigned to the same SOM cluster and a value of 0 denotes that no models from a specific ensemble were assigned to the cluster. Data is only shown for the `r format(length(genome_IDs), big.mark=",")` high consensus ensembles in the SOM. The bimodal distribution of the data around 0 and 60 illustrates that all models from a given ensemble were almost always assigned to the same SOM cluster.
 
 
 ```{r SOM metrics, echo=FALSE, fig.width=12, fig.height=12}
@@ -2671,7 +2676,7 @@ plot(evenness_plot)
 
 ```
 
-#### Supplemental Figure S12: PCA plot of the growth sensitivity data. The PCA captured 50.6% of the total variance on the first two principal component axes, and distinguished two major groups of data points, primarily separated by sensitivity to sugars (Carbohydrates/Derivatives) versus acids (Carboxylic Acids). Of note, the estimates of maximum growth rate were not included in this clustering. The points in the PCA are colored by SOM cluster assignment to illustrate that both approaches identified similar clustering of the data but that the SOM method was able to better differentiate between the 8 clusters. 
+#### Supplemental Figure S12: PCA plot of the growth sensitivity data. The PCA captured `r round(100*sum(data_pca$sdev[1:2]^2)/sum(data_pca$sdev^2), 1)`% of the total variance on the first two principal component axes, and distinguished two major groups of data points, primarily separated by sensitivity to sugars (Carbohydrates/Derivatives) versus acids (Carboxylic Acids). Of note, the estimates of maximum growth rate were not included in this clustering. The points in the PCA are colored by SOM cluster assignment to illustrate that both approaches identified similar clustering of the data but that the SOM method was able to better differentiate between the 8 clusters. 
 
 ```{r Alternative clustering, echo=FALSE, fig.width=12, fig.height=12}
 

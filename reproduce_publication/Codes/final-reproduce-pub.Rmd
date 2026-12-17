@@ -1985,10 +1985,8 @@ plot.binary.heatmap <- ggplot()+
 
 ```{r Read Recruitment, echo=FALSE}
 #Note to myself: there are only 3,917 genomes represented here which is the number of bacterial genomes in the dereplicated OMD, no archaea read recruitment, which makes sense
-#revised-rpkm-output.csv does not include every genome in the corrected set. Until the reads are recruited again, use the table that covers all of them, at the samples the two tables share
-revised_samples <- colnames(read.csv("Publication_Data/revised-rpkm-output.csv", nrows=1))[-1]
-rpkm_vals <- read.csv("Publication_Data/carve_me_rpkm_1425.csv")
-rpkm_vals <- rpkm_vals[, c(colnames(rpkm_vals)[1], intersect(revised_samples, colnames(rpkm_vals)))]
+#Read recruitment to the 1,473 genomes in the SOM, at all 1,209 samples
+rpkm_vals <- read.csv("Publication_Data/corrected-rpkm-output.csv")
 meta <- read.csv("Publication_Data/Estuary_metadata - Celeste_Paper.csv")
 
 #I have discovered an issue in the metdata from Celeste's paper. The longitude values for the Pearl River estuary data is missing a one in the hundreds place (the longitude values are ~113 and reported as ~13). Implementing a manual fix
@@ -2425,7 +2423,7 @@ per_clust_map_plot <- ggplot() +
 #Read in all necessary data objects
 P16.abund.data <- read_tsv(file="Data/221118-1030_P16N-S_3.84-fold-18S-correction_merged_16S_18S_proportions.QCd.prok-nonphoautototrophic.tsv")
 P16.metadata <- read_csv(file="Data/2.20221118_P16NS_Sample_Metadata_Final.csv")
-blast_data <- read_tsv(file="Data/carvewe-16S-grump-asv-blast.tsv")
+blast_data <- read_tsv(file="Publication_Data/corrected-16S-grump-asv-blast.tsv")
 
 #Filter out the high variance genomes
 blast_data <- blast_data%>%
